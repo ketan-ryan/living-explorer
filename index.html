@@ -104,8 +104,8 @@ const pad = n => String(n).padStart(2,'0');
 
 /* ---------- map ---------- */
 const map = L.map('map').setView([35.55,-79.4],7);
-L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png',
-  {maxZoom:18,subdomains:'abcd',attribution:'&copy; OpenStreetMap contributors &copy; CARTO'}).addTo(map);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+  {maxZoom:19,attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'}).addTo(map);
 const maskLayer = L.layerGroup().addTo(map);
 const flagLayer = L.layerGroup().addTo(map);
 let startMarker = null;
@@ -113,34 +113,49 @@ map.on('click', e => setStart({label:`Pin at ${e.latlng.lat.toFixed(4)}, ${e.lat
 
 /* ---------- geocoding (Photon, free, built for autocomplete) ---------- */
 async function geocode(q){
+  // returns an array of matches, or null if the lookup itself failed
   try{
-    const u = `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=6&lang=en&bbox=${NC_BBOX}&lat=35.6&lon=-79.4`;
-    const j = await (await fetch(u)).json();
-    return j.features.filter(f => f.properties.state === 'North Carolina').map(f => {
+    const u = `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=6&lang=en&bbox=${NC_BBOX}`;
+    const r = await fetch(u);
+    if(!r.ok) return null;
+    const j = await r.json();
+    return (j.features || []).map(f => {
       const p = f.properties, [lng,lat] = f.geometry.coordinates;
       const street = [p.housenumber,p.street].filter(Boolean).join(' ');
       const label = [p.name && p.name !== p.street ? p.name : '', street, p.city || p.locality || p.county, 'NC'].filter(Boolean).join(', ');
       return {label,lat,lng};
     });
-  }catch{ return []; }
+  }catch{ return null; }
 }
 function attachAC(inp, list, onPick, keep){
   let t, seq = 0, res = [];
   const pick = p => { list.hidden = true; inp.value = keep ? p.label : ''; onPick(p); };
+  const show = (r, msg) => {
+    list.innerHTML = ''; res = r || [];
+    if(!res.length){ const li = document.createElement('li'); li.textContent = msg; li.style.color = '#5a6b63'; list.appendChild(li); }
+    res.forEach(p => { const li = document.createElement('li'); li.textContent = p.label;
+      li.onmousedown = e => { e.preventDefault(); pick(p); }; list.appendChild(li); });
+    list.hidden = false;
+  };
+  const search = async q => {
+    const my = ++seq, r = await geocode(q);
+    if(my !== seq) return null;
+    show(r, r === null ? 'Search is unavailable right now. Try again in a moment.' : 'No matches in North Carolina.');
+    return r;
+  };
   inp.addEventListener('input', () => {
     clearTimeout(t);
     const q = inp.value.trim();
-    if(q.length < 3){ list.hidden = true; return; }
-    t = setTimeout(async () => {
-      const my = ++seq, r = await geocode(q);
-      if(my !== seq) return;
-      res = r; list.innerHTML = '';
-      r.forEach(p => { const li = document.createElement('li'); li.textContent = p.label;
-        li.onmousedown = e => { e.preventDefault(); pick(p); }; list.appendChild(li); });
-      list.hidden = !r.length;
-    }, 250);
+    if(q.length < 3){ seq++; list.hidden = true; return; }
+    t = setTimeout(() => search(q), 250);
   });
-  inp.addEventListener('keydown', e => { if(e.key === 'Enter' && !list.hidden && res.length){ e.preventDefault(); pick(res[0]); } });
+  inp.addEventListener('keydown', async e => {
+    if(e.key !== 'Enter') return;
+    e.preventDefault(); clearTimeout(t);
+    const q = inp.value.trim(); if(q.length < 2) return;
+    const r = res.length && !list.hidden ? res : await search(q);
+    if(r && r.length) pick(r[0]);
+  });
   inp.addEventListener('blur', () => setTimeout(() => list.hidden = true, 150));
 }
 
@@ -280,7 +295,7 @@ attachAC($('#addPlace'), $('#addAC'), addFlag, false);
 
 $('#bulkGo').onclick = async () => {
   const lines = $('#bulk').value.split('\n').map(s => s.trim()).filter(Boolean); let miss = 0;
-  for(const q of lines){ status(`Looking up ${q}…`); const r = await geocode(q); if(r[0]) addFlag(r[0]); else miss++; await new Promise(r => setTimeout(r,300)); }
+  for(const q of lines){ status(`Looking up ${q}…`); const r = await geocode(q); if(r && r[0]) addFlag(r[0]); else miss++; await new Promise(r => setTimeout(r,300)); }
   $('#bulk').value = ''; status(miss ? `${miss} line(s) not found in North Carolina.` : 'Added.', !!miss);
 };
 
