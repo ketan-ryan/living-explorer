@@ -31,6 +31,8 @@ input:focus-visible,textarea:focus-visible,button:focus-visible,summary:focus-vi
 .mode label{display:inline;font-weight:400;margin:0 12px 0 0}
 .sign{background:var(--sign);color:#fff;border:3px solid #fff;outline:2px solid var(--sign);border-radius:7px;text-align:center;font-weight:800;font-size:34px;letter-spacing:.01em;padding:6px 0 8px;margin:4px 3px 12px}
 .sign small{display:block;font-size:12px;font-weight:600;opacity:.85;letter-spacing:.02em;margin-top:-4px}
+.opt{display:flex;gap:8px;align-items:center;font-weight:400;font-size:14px;margin:16px 0 0;cursor:pointer}
+.opt input{accent-color:var(--sign);width:16px;height:16px;margin:0}
 input[type=range]{width:100%;accent-color:var(--sign)}
 .ticks{display:flex;justify-content:space-between;font-size:11px;color:var(--sub)}
 details{margin-top:12px;font-size:13px}
@@ -58,6 +60,7 @@ button.go{font:inherit;font-weight:600;margin-top:6px;padding:7px 12px;backgroun
 
   <label for="mins">Longest acceptable drive (minutes)</label>
   <input type="number" id="mins" min="5" max="240" step="5">
+  <label class="opt"><input type="checkbox" id="noToll"> Avoid toll roads</label>
 
   <div class="lbl">Days</div>
   <div class="days" id="days"></div>
@@ -97,7 +100,7 @@ button.go{font:inherit;font-weight:600;margin-top:6px;padding:7px 12px;backgroun
 const $ = s => document.querySelector(s);
 const NC_BBOX = '-84.33,33.84,-75.46,36.59';
 const DAYS = [['Mon',1],['Tue',2],['Wed',3],['Thu',4],['Fri',5],['Sat',6],['Sun',0]];
-const S = Object.assign({appId:'',apiKey:'',start:null,flags:[],minutes:45,days:[1],hour:8,mode:'any'},
+const S = Object.assign({appId:'',apiKey:'',start:null,flags:[],minutes:45,days:[1],hour:8,mode:'any',noToll:false},
   JSON.parse(localStorage.getItem('ncreach') || '{}'));
 const save = () => localStorage.setItem('ncreach', JSON.stringify(S));
 const pad = n => String(n).padStart(2,'0');
@@ -208,6 +211,7 @@ function combine(fs){
 let seq = 0, timer, dayFeats = [];
 const sched = () => { clearTimeout(timer); timer = setTimeout(update, 350); };
 function status(msg, err){ const s = $('#status'); s.textContent = msg; s.className = err ? 'err' : ''; }
+const tollQ = () => S.noToll ? '&avoid%5Bfeatures%5D=tollRoad' : '';
 const dayName = n => DAYS.find(d => d[1] === n)[0];
 
 async function update(){
@@ -218,12 +222,12 @@ async function update(){
   try{
     const res = await Promise.all(S.days.map(d => here(
       `https://isoline.router.hereapi.com/v8/isolines?transportMode=car&origin=${S.start.lat},${S.start.lng}` +
-      `&range%5Btype%5D=time&range%5Bvalues%5D=${S.minutes*60}&departureTime=${encodeURIComponent(depTime(d))}`)));
+      `&range%5Btype%5D=time&range%5Bvalues%5D=${S.minutes*60}&departureTime=${encodeURIComponent(depTime(d))}` + tollQ())));
     if(my !== seq) return;
     dayFeats = res.map(isoFeature);
     drawMask(combine(dayFeats));
     drawFlags();
-    status(`${S.minutes} min from ${S.start.label}`);
+    status(`${S.minutes} min from ${S.start.label}${S.noToll ? ', avoiding tolls' : ''}`);
   }catch(e){
     if(my !== seq) return;
     status(e instanceof TypeError ? 'Could not reach HERE from the browser (network or CORS). Check the console.' : 'HERE: ' + e.message, true);
@@ -264,10 +268,11 @@ function drawFlags(){
       try{
         const t = await Promise.all(S.days.map(async d => {
           const j = await here(`https://router.hereapi.com/v8/routes?transportMode=car&origin=${S.start.lat},${S.start.lng}` +
-            `&destination=${f.lat},${f.lng}&return=summary&departureTime=${encodeURIComponent(depTime(d))}`);
-          return j.routes[0].sections[0].summary.duration;
+            `&destination=${f.lat},${f.lng}&return=summary&departureTime=${encodeURIComponent(depTime(d))}` + tollQ());
+          const sec = j.routes[0].sections[0];
+          return {t: sec.summary.duration, toll: (sec.notices || []).some(n => n.code === 'violatedAvoidTollRoad')};
         }));
-        body.textContent = S.days.map((d,k) => `${dayName(d)}: ${Math.round(t[k]/60)} min`).join(' · ');
+        body.textContent = S.days.map((d,k) => `${dayName(d)}: ${Math.round(t[k].t/60)} min${t[k].toll ? ' (needs a toll road)' : ''}`).join(' · ');
       }catch(e){ body.textContent = 'HERE: ' + e.message; }
     });
     const li = document.createElement('li');
@@ -322,6 +327,8 @@ $('#hour').oninput = e => { S.hour = +e.target.value; save(); refreshLabels(); s
 $('#mins').value = S.minutes;
 $('#mins').oninput = e => { const v = +e.target.value; if(v >= 5){ S.minutes = v; save(); sched(); } };
 $('#apiKey').value = S.apiKey;
+$('#noToll').checked = S.noToll;
+$('#noToll').onchange = e => { S.noToll = e.target.checked; save(); sched(); };
 $('#apiKey').oninput = e => { S.apiKey = e.target.value.trim(); save(); sched(); };
 if(!S.apiKey) $('#keys').open = true;
 
