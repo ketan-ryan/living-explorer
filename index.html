@@ -39,12 +39,16 @@ details{margin-top:12px;font-size:13px}
 summary{cursor:pointer;font-weight:600}
 details a{color:var(--sign)}
 button.go{font:inherit;font-weight:600;margin-top:6px;padding:7px 12px;background:var(--ink);color:#fff;border:0;border-radius:4px;cursor:pointer}
-#flags{list-style:none;margin:10px 0 0;padding:0}
-#flags li{display:grid;grid-template-columns:14px 1fr 24px;gap:8px;align-items:center;padding:7px 0;border-top:1px solid var(--line);font-size:14px}
+#flags,#starts{list-style:none;margin:10px 0 0;padding:0}
+#flags li,#starts li{display:grid;grid-template-columns:14px 1fr 24px;gap:8px;align-items:center;padding:7px 0;border-top:1px solid var(--line);font-size:14px}
+#starts li{grid-template-columns:18px 1fr 24px}
+.num{width:18px;height:18px;border-radius:50%;background:var(--sign);color:#fff;font-size:11px;font-weight:800;display:grid;place-items:center}
+.leaflet-tooltip.num{background:none;border:0;box-shadow:none;color:#fff;font:800 12px Overpass,sans-serif;padding:0}
+.leaflet-tooltip.num::before{display:none}
 .dot{width:12px;height:12px;border-radius:50%;background:var(--idle)}
 .dot.in{background:var(--in)}.dot.out{background:var(--out)}
 .t{color:var(--sub);font-size:12px;white-space:nowrap}
-#flags button{border:0;background:none;font-size:18px;color:var(--sub);cursor:pointer}
+#flags button,#starts button{border:0;background:none;font-size:18px;color:var(--sub);cursor:pointer}
 #status{margin-top:18px;font-size:13px;color:var(--sub);min-height:20px}
 #status.err{color:var(--out);font-weight:600}
 @media(max-width:800px){body{display:block;height:auto}#map{height:50vh}#panel{border-right:0}}
@@ -55,8 +59,9 @@ button.go{font:inherit;font-weight:600;margin-top:6px;padding:7px 12px;backgroun
   <h1>NC drive reach</h1>
   <p class="lede">Shaded areas take longer than your limit to reach by car, using typical traffic for the chosen day and time.</p>
 
-  <label for="start">Start</label>
-  <div class="ac"><input type="text" id="start" placeholder="Search an address or place, or click the map" autocomplete="off"><ul id="startAC" hidden></ul></div>
+  <label for="start">Start points</label>
+  <div class="ac"><input type="text" id="start" placeholder="Add a start point, or click the map" autocomplete="off"><ul id="startAC" hidden></ul></div>
+  <ul id="starts"></ul>
 
   <label for="mins">Longest acceptable drive (minutes)</label>
   <input type="number" id="mins" min="5" max="240" step="5">
@@ -100,8 +105,9 @@ button.go{font:inherit;font-weight:600;margin-top:6px;padding:7px 12px;backgroun
 const $ = s => document.querySelector(s);
 const NC_BBOX = '-84.33,33.84,-75.46,36.59';
 const DAYS = [['Mon',1],['Tue',2],['Wed',3],['Thu',4],['Fri',5],['Sat',6],['Sun',0]];
-const S = Object.assign({appId:'',apiKey:'',start:null,flags:[],minutes:45,days:[1],hour:8,mode:'any',noToll:false},
+const S = Object.assign({appId:'',apiKey:'',starts:[],flags:[],minutes:45,days:[1],hour:8,mode:'any',noToll:false},
   JSON.parse(localStorage.getItem('ncreach') || '{}'));
+if(S.start && !S.starts.length) S.starts = [S.start]; delete S.start; // older saved state
 const save = () => localStorage.setItem('ncreach', JSON.stringify(S));
 const pad = n => String(n).padStart(2,'0');
 
@@ -109,10 +115,11 @@ const pad = n => String(n).padStart(2,'0');
 const map = L.map('map').setView([35.55,-79.4],7);
 L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',
   {maxZoom:19,attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'}).addTo(map);
+map.createPane('maskPane').style.zIndex = 300; // keep the shading underneath pins
 const maskLayer = L.layerGroup().addTo(map);
+const startLayer = L.layerGroup().addTo(map);
 const flagLayer = L.layerGroup().addTo(map);
-let startMarker = null;
-map.on('click', e => setStart({label:`Pin at ${e.latlng.lat.toFixed(4)}, ${e.latlng.lng.toFixed(4)}`,lat:e.latlng.lat,lng:e.latlng.lng}));
+map.on('click', e => addStart({label:`Pin at ${e.latlng.lat.toFixed(4)}, ${e.latlng.lng.toFixed(4)}`,lat:e.latlng.lat,lng:e.latlng.lng}));
 
 /* ---------- geocoding (Photon, free, built for autocomplete) ---------- */
 async function geocode(q){
@@ -215,19 +222,25 @@ const tollQ = () => S.noToll ? '&avoid%5Bfeatures%5D=tollRoad' : '';
 const dayName = n => DAYS.find(d => d[1] === n)[0];
 
 async function update(){
-  if(!S.start){ status('Choose a start point to see the map.'); maskLayer.clearLayers(); drawFlags(); return; }
+  if(!S.starts.length){ status('Add a start point: search above or click the map.'); maskLayer.clearLayers(); dayFeats = []; drawFlags(); return; }
   if(!S.apiKey){ status('Add your HERE API key under “HERE API key”.', true); $('#keys').open = true; return; }
   if(!S.days.length){ status('Select at least one day.', true); return; }
   const my = ++seq; status('Loading…');
   try{
-    const res = await Promise.all(S.days.map(d => here(
-      `https://isoline.router.hereapi.com/v8/isolines?transportMode=car&origin=${S.start.lat},${S.start.lng}` +
-      `&range%5Btype%5D=time&range%5Bvalues%5D=${S.minutes*60}&departureTime=${encodeURIComponent(depTime(d))}` + tollQ())));
+    const res = await Promise.all(S.days.map(d => Promise.all(S.starts.map(o => here(
+      `https://isoline.router.hereapi.com/v8/isolines?transportMode=car&origin=${o.lat},${o.lng}` +
+      `&range%5Btype%5D=time&range%5Bvalues%5D=${S.minutes*60}&departureTime=${encodeURIComponent(depTime(d))}` + tollQ())))));
     if(my !== seq) return;
-    dayFeats = res.map(isoFeature);
-    drawMask(combine(dayFeats));
-    drawFlags();
-    status(`${S.minutes} min from ${S.start.label}${S.noToll ? ', avoiding tolls' : ''}`);
+    // for each day, keep only the area reachable from every start point
+    dayFeats = res.map(perStart => {
+      const fs = perStart.map(isoFeature);
+      return fs.some(f => !f) ? null : fs.length === 1 ? fs[0] : turf.intersect(turf.featureCollection(fs));
+    });
+    const g = combine(dayFeats);
+    drawMask(g); drawFlags();
+    const from = S.starts.length > 1 ? `all ${S.starts.length} start points` : S.starts[0].label;
+    status(g ? `Within ${S.minutes} min of ${from}${S.noToll ? ', avoiding tolls' : ''}`
+             : `No area is within ${S.minutes} min of ${S.starts.length > 1 ? 'every start point' : 'the start point'}${S.days.length > 1 && S.mode === 'all' ? ' on every selected day' : ''}.`, !g);
   }catch(e){
     if(my !== seq) return;
     status(e instanceof TypeError ? 'Could not reach HERE from the browser (network or CORS). Check the console.' : 'HERE: ' + e.message, true);
@@ -240,14 +253,14 @@ function drawMask(g){
   if(g){
     const polys = g.geometry.type === 'Polygon' ? [g.geometry.coordinates] : g.geometry.coordinates;
     polys.forEach(p => p.forEach(r => rings.push(r.map(c => [c[1],c[0]]))));
-    polys.forEach(p => L.polygon(p[0].map(c => [c[1],c[0]]),{fill:false,color:'#0b6e4f',weight:2,interactive:false}).addTo(maskLayer));
+    polys.forEach(p => L.polygon(p[0].map(c => [c[1],c[0]]),{pane:'maskPane',fill:false,color:'#0b6e4f',weight:2,interactive:false}).addTo(maskLayer));
   }
-  L.polygon(rings,{stroke:false,fillColor:'#16222b',fillOpacity:.5,fillRule:'evenodd',interactive:false}).addTo(maskLayer);
+  L.polygon(rings,{pane:'maskPane',stroke:false,fillColor:'#16222b',fillOpacity:.5,fillRule:'evenodd',interactive:false}).addTo(maskLayer);
 }
 
 /* ---------- flagged places ---------- */
 function verdict(f){
-  if(!dayFeats.length || !S.start) return null;
+  if(!dayFeats.length || !S.starts.length) return null;
   const pt = turf.point([f.lng,f.lat]);
   const ins = dayFeats.map(d => !!d && turf.booleanPointInPolygon(pt,d));
   return S.mode === 'any' ? ins.some(Boolean) : ins.every(Boolean);
@@ -257,22 +270,26 @@ function drawFlags(){
   const list = $('#flags'); list.innerHTML = '';
   S.flags.forEach((f,i) => {
     const v = verdict(f), cls = v == null ? '' : v ? 'in' : 'out';
-    const mk = L.circleMarker([f.lat,f.lng],{radius:8,color:'#fff',weight:2,fillOpacity:1,
+    const mk = L.circleMarker([f.lat,f.lng],{radius:8,color:'#fff',weight:2,fillOpacity:1,bubblingMouseEvents:false,
       fillColor: v == null ? '#8a9690' : v ? '#17a05d' : '#c8382b'}).addTo(flagLayer);
     const pop = document.createElement('div'), title = document.createElement('b'), body = document.createElement('div');
-    title.textContent = f.label; body.textContent = 'Click to calculate drive times.'; pop.append(title, body);
+    title.textContent = f.label; body.textContent = 'Click to calculate drive times.'; body.style.whiteSpace = 'pre-line'; pop.append(title, body);
     mk.bindPopup(pop);
     mk.on('popupopen', async () => {
-      if(!S.start || !S.apiKey){ body.textContent = 'Set a start point and API key first.'; return; }
+      if(!S.starts.length || !S.apiKey){ body.textContent = 'Add a start point and API key first.'; return; }
       body.textContent = 'Calculating…';
       try{
-        const t = await Promise.all(S.days.map(async d => {
-          const j = await here(`https://router.hereapi.com/v8/routes?transportMode=car&origin=${S.start.lat},${S.start.lng}` +
-            `&destination=${f.lat},${f.lng}&return=summary&departureTime=${encodeURIComponent(depTime(d))}` + tollQ());
-          const sec = j.routes[0].sections[0];
-          return {t: sec.summary.duration, toll: (sec.notices || []).some(n => n.code === 'violatedAvoidTollRoad')};
+        const rows = await Promise.all(S.starts.map(async o => {
+          const t = await Promise.all(S.days.map(async d => {
+            const j = await here(`https://router.hereapi.com/v8/routes?transportMode=car&origin=${o.lat},${o.lng}` +
+              `&destination=${f.lat},${f.lng}&return=summary&departureTime=${encodeURIComponent(depTime(d))}` + tollQ());
+            const sec = j.routes && j.routes[0] && j.routes[0].sections[0];
+            if(!sec) return `${dayName(d)}: no route`;
+            return `${dayName(d)}: ${Math.round(sec.summary.duration/60)} min${(sec.notices || []).some(n => n.code === 'violatedAvoidTollRoad') ? ' (needs a toll road)' : ''}`;
+          }));
+          return (S.starts.length > 1 ? o.label + '\n' : '') + t.join(' · ');
         }));
-        body.textContent = S.days.map((d,k) => `${dayName(d)}: ${Math.round(t[k].t/60)} min${t[k].toll ? ' (needs a toll road)' : ''}`).join(' · ');
+        body.textContent = rows.join('\n');
       }catch(e){ body.textContent = 'HERE: ' + e.message; }
     });
     const li = document.createElement('li');
@@ -284,18 +301,27 @@ function drawFlags(){
 }
 function addFlag(p){ S.flags.push({label:p.label,lat:p.lat,lng:p.lng}); save(); drawFlags(); }
 
-/* ---------- start point ---------- */
-function setStart(p){
-  S.start = {label:p.label,lat:p.lat,lng:p.lng}; save();
-  $('#start').value = p.label;
-  if(startMarker) map.removeLayer(startMarker);
-  startMarker = L.circleMarker([p.lat,p.lng],{radius:9,color:'#fff',weight:3,fillColor:'#0b6e4f',fillOpacity:1}).addTo(map);
+/* ---------- start points ---------- */
+function addStart(p){
+  S.starts.push({label:p.label,lat:p.lat,lng:p.lng}); save(); drawStarts();
   if(!map.getBounds().contains([p.lat,p.lng])) map.setView([p.lat,p.lng],9);
   sched();
 }
+function drawStarts(){
+  startLayer.clearLayers();
+  const list = $('#starts'); list.innerHTML = '';
+  S.starts.forEach((o,i) => {
+    L.circleMarker([o.lat,o.lng],{radius:11,color:'#fff',weight:3,fillColor:'#0b6e4f',fillOpacity:1,bubblingMouseEvents:false})
+      .bindTooltip(String(i+1),{permanent:true,direction:'center',className:'num'}).addTo(startLayer);
+    const li = document.createElement('li');
+    li.innerHTML = `<span class="num">${i+1}</span><span></span><button type="button" aria-label="Remove">×</button>`;
+    li.children[1].textContent = o.label;
+    li.children[2].onclick = () => { S.starts.splice(i,1); save(); drawStarts(); sched(); };
+    list.appendChild(li);
+  });
+}
 
-/* ---------- wiring ---------- */
-attachAC($('#start'), $('#startAC'), setStart, true);
+attachAC($('#start'), $('#startAC'), addStart, false);
 attachAC($('#addPlace'), $('#addAC'), addFlag, false);
 
 $('#bulkGo').onclick = async () => {
@@ -333,7 +359,8 @@ $('#apiKey').oninput = e => { S.apiKey = e.target.value.trim(); save(); sched();
 if(!S.apiKey) $('#keys').open = true;
 
 refreshLabels();
-if(S.start){ $('#start').value = S.start.label; startMarker = L.circleMarker([S.start.lat,S.start.lng],{radius:9,color:'#fff',weight:3,fillColor:'#0b6e4f',fillOpacity:1}).addTo(map); map.setView([S.start.lat,S.start.lng],9); }
+drawStarts();
+if(S.starts.length) map.fitBounds(L.latLngBounds(S.starts.map(o => [o.lat,o.lng])),{maxZoom:9,padding:[40,40]});
 update();
 </script>
 </body>
