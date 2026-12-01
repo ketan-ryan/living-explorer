@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NC drive reach</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{--ink:#15231d;--sub:#5a6b63;--line:#cfd8d2;--panel:#eef2ef;--sign:#0b6e4f;--in:#17a05d;--out:#c8382b;--idle:#8a9690}
+*{box-sizing:border-box}
+html,body{margin:0;font:15px/1.4 Overpass,system-ui,sans-serif;color:var(--ink)}
+body{display:grid;grid-template-columns:380px 1fr;height:100vh}
+#panel{background:var(--panel);overflow-y:auto;padding:18px 18px 28px;border-right:1px solid var(--line)}
+#map{height:100%;min-height:320px}
+h1{font-size:22px;font-weight:800;margin:0 0 2px;letter-spacing:-.01em}
+.lede{margin:0 0 16px;color:var(--sub);font-size:13px}
+label,.lbl{display:block;font-weight:600;font-size:13px;margin:16px 0 5px}
+input[type=text],input[type=password],input[type=number],textarea{width:100%;font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:4px;background:#fff;color:var(--ink)}
+input:focus-visible,textarea:focus-visible,button:focus-visible,summary:focus-visible{outline:2px solid var(--sign);outline-offset:1px}
+.ac{position:relative}
+.ac ul{position:absolute;z-index:1000;left:0;right:0;margin:2px 0 0;padding:0;list-style:none;background:#fff;border:1px solid var(--line);border-radius:4px;box-shadow:0 6px 18px rgba(0,0,0,.12);max-height:240px;overflow:auto}
+.ac li{padding:8px 10px;cursor:pointer;font-size:14px}
+.ac li:hover{background:#e3efe9}
+.days{display:flex;gap:5px;flex-wrap:wrap}
+.days button{font:inherit;font-weight:600;font-size:13px;padding:6px 0;width:44px;border:1px solid var(--line);background:#fff;border-radius:4px;cursor:pointer;color:var(--sub)}
+.days button[aria-pressed=true]{background:var(--sign);border-color:var(--sign);color:#fff}
+.mode{font-size:13px;margin-top:8px;color:var(--sub)}
+.mode label{display:inline;font-weight:400;margin:0 12px 0 0}
+.sign{background:var(--sign);color:#fff;border:3px solid #fff;outline:2px solid var(--sign);border-radius:7px;text-align:center;font-weight:800;font-size:34px;letter-spacing:.01em;padding:6px 0 8px;margin:4px 3px 12px}
+.sign small{display:block;font-size:12px;font-weight:600;opacity:.85;letter-spacing:.02em;margin-top:-4px}
+input[type=range]{width:100%;accent-color:var(--sign)}
+.ticks{display:flex;justify-content:space-between;font-size:11px;color:var(--sub)}
+details{margin-top:12px;font-size:13px}
+summary{cursor:pointer;font-weight:600}
+details a{color:var(--sign)}
+button.go{font:inherit;font-weight:600;margin-top:6px;padding:7px 12px;background:var(--ink);color:#fff;border:0;border-radius:4px;cursor:pointer}
+#flags{list-style:none;margin:10px 0 0;padding:0}
+#flags li{display:grid;grid-template-columns:14px 1fr 24px;gap:8px;align-items:center;padding:7px 0;border-top:1px solid var(--line);font-size:14px}
+.dot{width:12px;height:12px;border-radius:50%;background:var(--idle)}
+.dot.in{background:var(--in)}.dot.out{background:var(--out)}
+.t{color:var(--sub);font-size:12px;white-space:nowrap}
+#flags button{border:0;background:none;font-size:18px;color:var(--sub);cursor:pointer}
+#status{margin-top:18px;font-size:13px;color:var(--sub);min-height:20px}
+#status.err{color:var(--out);font-weight:600}
+@media(max-width:800px){body{display:block;height:auto}#map{height:50vh}#panel{border-right:0}}
+</style>
+</head>
+<body>
+<aside id="panel">
+  <h1>NC drive reach</h1>
+  <p class="lede">Shaded areas take longer than your limit to reach by car, using typical traffic for the chosen day and time.</p>
+
+  <label for="start">Start</label>
+  <div class="ac"><input type="text" id="start" placeholder="Search an address or place, or click the map" autocomplete="off"><ul id="startAC" hidden></ul></div>
+
+  <label for="mins">Longest acceptable drive (minutes)</label>
+  <input type="number" id="mins" min="5" max="240" step="5">
+
+  <div class="lbl">Days</div>
+  <div class="days" id="days"></div>
+  <div class="mode" id="modeRow" hidden>
+    Count as reachable if it works on
+    <label><input type="radio" name="mode" value="any"> any selected day</label>
+    <label><input type="radio" name="mode" value="all"> every selected day</label>
+  </div>
+
+  <div class="lbl">Leave at</div>
+  <div class="sign"><span id="tl"></span><small id="tlDay"></small></div>
+  <input type="range" id="hour" min="0" max="23.75" step="0.25" aria-label="Departure time">
+  <div class="ticks"><span>12 AM</span><span>6 AM</span><span>12 PM</span><span>6 PM</span><span>12 AM</span></div>
+
+  <label for="addPlace">Places to check</label>
+  <div class="ac"><input type="text" id="addPlace" placeholder="Search and press Enter to add" autocomplete="off"><ul id="addAC" hidden></ul></div>
+  <details>
+    <summary>Paste a list</summary>
+    <textarea id="bulk" rows="4" placeholder="One place per line"></textarea>
+    <button class="go" id="bulkGo" type="button">Add all</button>
+  </details>
+  <ul id="flags"></ul>
+
+  <details id="keys">
+    <summary>HERE API key</summary>
+    <p>Free key from <a href="https://platform.here.com/" target="_blank" rel="noopener">platform.here.com</a> (create a project, then an API key). It is kept in this browser only.</p>
+    <input type="password" id="apiKey" placeholder="API key" autocomplete="off">
+  </details>
+
+  <div id="status" role="status"></div>
+</aside>
+<div id="map"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/@turf/turf@7.2.0/turf.min.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+const NC_BBOX = '-84.33,33.84,-75.46,36.59';
+const DAYS = [['Mon',1],['Tue',2],['Wed',3],['Thu',4],['Fri',5],['Sat',6],['Sun',0]];
+const S = Object.assign({appId:'',apiKey:'',start:null,flags:[],minutes:45,days:[1],hour:8,mode:'any'},
+  JSON.parse(localStorage.getItem('ncreach') || '{}'));
+const save = () => localStorage.setItem('ncreach', JSON.stringify(S));
+const pad = n => String(n).padStart(2,'0');
+
+/* ---------- map ---------- */
+const map = L.map('map').setView([35.55,-79.4],7);
+L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png',
+  {maxZoom:18,subdomains:'abcd',attribution:'&copy; OpenStreetMap contributors &copy; CARTO'}).addTo(map);
+const maskLayer = L.layerGroup().addTo(map);
+const flagLayer = L.layerGroup().addTo(map);
+let startMarker = null;
+map.on('click', e => setStart({label:`Pin at ${e.latlng.lat.toFixed(4)}, ${e.latlng.lng.toFixed(4)}`,lat:e.latlng.lat,lng:e.latlng.lng}));
+
+/* ---------- geocoding (Photon, free, built for autocomplete) ---------- */
+async function geocode(q){
+  try{
+    const u = `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=6&lang=en&bbox=${NC_BBOX}&lat=35.6&lon=-79.4`;
+    const j = await (await fetch(u)).json();
+    return j.features.filter(f => f.properties.state === 'North Carolina').map(f => {
+      const p = f.properties, [lng,lat] = f.geometry.coordinates;
+      const street = [p.housenumber,p.street].filter(Boolean).join(' ');
+      const label = [p.name && p.name !== p.street ? p.name : '', street, p.city || p.locality || p.county, 'NC'].filter(Boolean).join(', ');
+      return {label,lat,lng};
+    });
+  }catch{ return []; }
+}
+function attachAC(inp, list, onPick, keep){
+  let t, seq = 0, res = [];
+  const pick = p => { list.hidden = true; inp.value = keep ? p.label : ''; onPick(p); };
+  inp.addEventListener('input', () => {
+    clearTimeout(t);
+    const q = inp.value.trim();
+    if(q.length < 3){ list.hidden = true; return; }
+    t = setTimeout(async () => {
+      const my = ++seq, r = await geocode(q);
+      if(my !== seq) return;
+      res = r; list.innerHTML = '';
+      r.forEach(p => { const li = document.createElement('li'); li.textContent = p.label;
+        li.onmousedown = e => { e.preventDefault(); pick(p); }; list.appendChild(li); });
+      list.hidden = !r.length;
+    }, 250);
+  });
+  inp.addEventListener('keydown', e => { if(e.key === 'Enter' && !list.hidden && res.length){ e.preventDefault(); pick(res[0]); } });
+  inp.addEventListener('blur', () => setTimeout(() => list.hidden = true, 150));
+}
+
+/* ---------- departure times ---------- */
+function nextDate(dow){ const d = new Date(); d.setHours(12,0,0,0); do d.setDate(d.getDate()+1); while(d.getDay() !== dow); return d; }
+function nyOffset(d){ // US Eastern: DST from 2nd Sun in March to 1st Sun in Nov
+  const y = d.getFullYear(), a = new Date(y,2,1).getDay(), b = new Date(y,10,1).getDay();
+  const start = new Date(y,2,1+((7-a)%7)+7), end = new Date(y,10,1+((7-b)%7));
+  return d >= start && d < end ? '-04:00' : '-05:00';
+}
+function depTime(dow){
+  const d = nextDate(dow), H = Math.floor(S.hour), M = Math.round((S.hour-H)*60);
+  return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(H)}:${pad(M)}:00${nyOffset(d)}`;
+}
+const fmtTime = h => { const H = Math.floor(h), M = Math.round((h-H)*60); return `${(H%12)||12}:${pad(M)} ${H<12?'AM':'PM'}`; };
+
+/* ---------- HERE ---------- */
+const cache = new Map();
+async function here(url){
+  if(cache.has(url)) return cache.get(url);
+  const r = await fetch(url + '&apiKey=' + encodeURIComponent(S.apiKey));
+  const j = await r.json().catch(() => ({}));
+  if(!r.ok) throw new Error(j.title || j.error_description || ('HTTP '+r.status));
+  cache.set(url,j); return j;
+}
+// HERE returns isolines as "flexible polyline" strings
+const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+function flexDecode(str){
+  const v = []; let r = 0, sh = 0;
+  for(const ch of str){ const x = B64.indexOf(ch); r |= (x & 31) << sh; if(x & 32) sh += 5; else { v.push(r); r = 0; sh = 0; } }
+  const h = v[1], f = 10 ** (h & 15), n = ((h >> 4) & 7) ? 3 : 2;
+  const sg = u => (u & 1) ? ~(u >> 1) : (u >> 1);
+  const pts = []; let lat = 0, lng = 0;
+  for(let i = 2; i + n <= v.length; i += n){ lat += sg(v[i]); lng += sg(v[i+1]); pts.push([lng/f, lat/f]); }
+  if(pts.length && (pts[0][0] !== pts[pts.length-1][0] || pts[0][1] !== pts[pts.length-1][1])) pts.push(pts[0]);
+  return pts;
+}
+function isoFeature(j){
+  const polys = ((j.isolines && j.isolines[0] && j.isolines[0].polygons) || [])
+    .map(p => [flexDecode(p.outer), ...(p.inner || []).map(flexDecode)]);
+  return polys.length ? turf.multiPolygon(polys) : null;
+}
+function combine(fs){
+  if(fs.length === 1) return fs[0];
+  if(S.mode === 'all') return fs.some(f => !f) ? null : turf.intersect(turf.featureCollection(fs));
+  const ok = fs.filter(Boolean);
+  return ok.length < 2 ? (ok[0] || null) : turf.union(turf.featureCollection(ok));
+}
+
+let seq = 0, timer, dayFeats = [];
+const sched = () => { clearTimeout(timer); timer = setTimeout(update, 350); };
+function status(msg, err){ const s = $('#status'); s.textContent = msg; s.className = err ? 'err' : ''; }
+const dayName = n => DAYS.find(d => d[1] === n)[0];
+
+async function update(){
+  if(!S.start){ status('Choose a start point to see the map.'); maskLayer.clearLayers(); drawFlags(); return; }
+  if(!S.apiKey){ status('Add your HERE API key under “HERE API key”.', true); $('#keys').open = true; return; }
+  if(!S.days.length){ status('Select at least one day.', true); return; }
+  const my = ++seq; status('Loading…');
+  try{
+    const res = await Promise.all(S.days.map(d => here(
+      `https://isoline.router.hereapi.com/v8/isolines?transportMode=car&origin=${S.start.lat},${S.start.lng}` +
+      `&range%5Btype%5D=time&range%5Bvalues%5D=${S.minutes*60}&departureTime=${encodeURIComponent(depTime(d))}`)));
+    if(my !== seq) return;
+    dayFeats = res.map(isoFeature);
+    drawMask(combine(dayFeats));
+    drawFlags();
+    status(`${S.minutes} min from ${S.start.label}`);
+  }catch(e){
+    if(my !== seq) return;
+    status(e instanceof TypeError ? 'Could not reach HERE from the browser (network or CORS). Check the console.' : 'HERE: ' + e.message, true);
+  }
+}
+
+function drawMask(g){
+  maskLayer.clearLayers();
+  const rings = [[[85,-180],[85,180],[-85,180],[-85,-180]]];
+  if(g){
+    const polys = g.geometry.type === 'Polygon' ? [g.geometry.coordinates] : g.geometry.coordinates;
+    polys.forEach(p => p.forEach(r => rings.push(r.map(c => [c[1],c[0]]))));
+    polys.forEach(p => L.polygon(p[0].map(c => [c[1],c[0]]),{fill:false,color:'#0b6e4f',weight:2,interactive:false}).addTo(maskLayer));
+  }
+  L.polygon(rings,{stroke:false,fillColor:'#16222b',fillOpacity:.5,fillRule:'evenodd',interactive:false}).addTo(maskLayer);
+}
+
+/* ---------- flagged places ---------- */
+function verdict(f){
+  if(!dayFeats.length || !S.start) return null;
+  const pt = turf.point([f.lng,f.lat]);
+  const ins = dayFeats.map(d => !!d && turf.booleanPointInPolygon(pt,d));
+  return S.mode === 'any' ? ins.some(Boolean) : ins.every(Boolean);
+}
+function drawFlags(){
+  flagLayer.clearLayers();
+  const list = $('#flags'); list.innerHTML = '';
+  S.flags.forEach((f,i) => {
+    const v = verdict(f), cls = v == null ? '' : v ? 'in' : 'out';
+    const mk = L.circleMarker([f.lat,f.lng],{radius:8,color:'#fff',weight:2,fillOpacity:1,
+      fillColor: v == null ? '#8a9690' : v ? '#17a05d' : '#c8382b'}).addTo(flagLayer);
+    const pop = document.createElement('div'), title = document.createElement('b'), body = document.createElement('div');
+    title.textContent = f.label; body.textContent = 'Click to calculate drive times.'; pop.append(title, body);
+    mk.bindPopup(pop);
+    mk.on('popupopen', async () => {
+      if(!S.start || !S.apiKey){ body.textContent = 'Set a start point and API key first.'; return; }
+      body.textContent = 'Calculating…';
+      try{
+        const t = await Promise.all(S.days.map(async d => {
+          const j = await here(`https://router.hereapi.com/v8/routes?transportMode=car&origin=${S.start.lat},${S.start.lng}` +
+            `&destination=${f.lat},${f.lng}&return=summary&departureTime=${encodeURIComponent(depTime(d))}`);
+          return j.routes[0].sections[0].summary.duration;
+        }));
+        body.textContent = S.days.map((d,k) => `${dayName(d)}: ${Math.round(t[k]/60)} min`).join(' · ');
+      }catch(e){ body.textContent = 'HERE: ' + e.message; }
+    });
+    const li = document.createElement('li');
+    li.innerHTML = `<span class="dot ${cls}"></span><span></span><button type="button" aria-label="Remove">×</button>`;
+    li.children[1].textContent = f.label;
+    li.children[2].onclick = () => { S.flags.splice(i,1); save(); drawFlags(); };
+    list.appendChild(li);
+  });
+}
+function addFlag(p){ S.flags.push({label:p.label,lat:p.lat,lng:p.lng}); save(); drawFlags(); }
+
+/* ---------- start point ---------- */
+function setStart(p){
+  S.start = {label:p.label,lat:p.lat,lng:p.lng}; save();
+  $('#start').value = p.label;
+  if(startMarker) map.removeLayer(startMarker);
+  startMarker = L.circleMarker([p.lat,p.lng],{radius:9,color:'#fff',weight:3,fillColor:'#0b6e4f',fillOpacity:1}).addTo(map);
+  if(!map.getBounds().contains([p.lat,p.lng])) map.setView([p.lat,p.lng],9);
+  sched();
+}
+
+/* ---------- wiring ---------- */
+attachAC($('#start'), $('#startAC'), setStart, true);
+attachAC($('#addPlace'), $('#addAC'), addFlag, false);
+
+$('#bulkGo').onclick = async () => {
+  const lines = $('#bulk').value.split('\n').map(s => s.trim()).filter(Boolean); let miss = 0;
+  for(const q of lines){ status(`Looking up ${q}…`); const r = await geocode(q); if(r[0]) addFlag(r[0]); else miss++; await new Promise(r => setTimeout(r,300)); }
+  $('#bulk').value = ''; status(miss ? `${miss} line(s) not found in North Carolina.` : 'Added.', !!miss);
+};
+
+const dayBox = $('#days');
+DAYS.forEach(([name,n]) => {
+  const b = document.createElement('button'); b.type = 'button'; b.textContent = name;
+  b.setAttribute('aria-pressed', S.days.includes(n));
+  b.onclick = () => {
+    S.days = S.days.includes(n) ? S.days.filter(x => x !== n) : [...S.days,n];
+    b.setAttribute('aria-pressed', S.days.includes(n)); save(); refreshLabels(); sched();
+  };
+  dayBox.appendChild(b);
+});
+document.querySelectorAll('input[name=mode]').forEach(r => { r.checked = r.value === S.mode; r.onchange = () => { S.mode = r.value; save(); sched(); }; });
+
+function refreshLabels(){
+  $('#tl').textContent = fmtTime(S.hour);
+  const names = DAYS.filter(d => S.days.includes(d[1])).map(d => d[0]);
+  $('#tlDay').textContent = names.length ? names.join(' · ') + ' typical traffic' : 'no day selected';
+  $('#modeRow').hidden = S.days.length < 2;
+}
+$('#hour').value = S.hour;
+$('#hour').oninput = e => { S.hour = +e.target.value; save(); refreshLabels(); sched(); };
+$('#mins').value = S.minutes;
+$('#mins').oninput = e => { const v = +e.target.value; if(v >= 5){ S.minutes = v; save(); sched(); } };
+$('#apiKey').value = S.apiKey;
+$('#apiKey').oninput = e => { S.apiKey = e.target.value.trim(); save(); sched(); };
+if(!S.apiKey) $('#keys').open = true;
+
+refreshLabels();
+if(S.start){ $('#start').value = S.start.label; startMarker = L.circleMarker([S.start.lat,S.start.lng],{radius:9,color:'#fff',weight:3,fillColor:'#0b6e4f',fillOpacity:1}).addTo(map); map.setView([S.start.lat,S.start.lng],9); }
+update();
+</script>
+</body>
+</html>
